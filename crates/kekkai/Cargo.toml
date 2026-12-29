@@ -11,6 +11,8 @@ repository.workspace = true
 # The only published crate; the workspace default stays `publish = false`.
 publish = true
 readme = "../../README.md"
+# Compiles files from `fuzz/`, which the package does not contain.
+exclude = ["tests/fuzz_corpus.rs"]
 description = "Sandbox child processes on Linux and macOS from Rust: Landlock or Seatbelt filesystem allowlist, network gate, and resource limits applied before spawn."
 keywords = ["sandbox", "landlock", "seccomp", "seatbelt", "isolation"]
 categories = ["os::linux-apis", "os::macos-apis"]

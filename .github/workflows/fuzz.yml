@@ -32,8 +32,12 @@ jobs:
       - name: Fuzz settings
         env:
           RUSTUP_TOOLCHAIN: nightly
-        run: cargo +nightly fuzz run settings -- -max_total_time=20
+        run: python3 scripts/fuzz.py settings
       - name: Fuzz paths
         env:
           RUSTUP_TOOLCHAIN: nightly
-        run: cargo +nightly fuzz run paths -- -max_total_time=20
+        run: python3 scripts/fuzz.py paths
+      - name: Fuzz proxy
+        env:
+          RUSTUP_TOOLCHAIN: nightly
+        run: python3 scripts/fuzz.py proxy
