@@ -87,6 +87,9 @@ access through an already-open descriptor, so extra descriptors are
 marked `CLOEXEC` in `pre_exec` and an inherited host fd is not a
 filesystem bypass.
 
-Fuzz targets in `fuzz/` (not a workspace member) exercise `Settings` and
-path-role handling. The `Fuzz` workflow runs them briefly on nightly for
-pull requests and weekly; it is not a required merge check.
+Fuzz targets in `fuzz/` (not a workspace member) exercise `Settings`,
+path-role handling, and the egress proxy's request parser and allowlist
+check. The `Fuzz` workflow runs them briefly on nightly for pull requests
+and weekly; it is not a required merge check. A failure there reports only
+the target and the SHA-256 of the input. Saved inputs
+(`fuzz/corpus/<target>/regression-*`) replay in `cargo test`.
