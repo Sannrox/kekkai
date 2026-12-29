@@ -5,6 +5,7 @@ bypassing them. Assert on structure (triggers, permissions, job graph, step
 order), never on the wording of a step.
 """
 
+import tomllib
 import unittest
 
 import yaml
@@ -165,6 +166,19 @@ class Release(unittest.TestCase):
             {name: perms for name, perms in writers.items() if perms},
             {"attest": {"id-token", "attestations"}, "publish": {"contents"}},
         )
+
+
+class Fuzz(unittest.TestCase):
+    """Fuzz logs are public: every target runs through the script that withholds inputs."""
+
+    def test_every_target_runs_only_through_the_script(self):
+        manifest = tomllib.loads((ROOT / "fuzz" / "Cargo.toml").read_text())
+        steps = [step for job in load("fuzz.yml")["jobs"].values() for step in job["steps"]]
+        fuzzing = [runs(step) for step in steps if "fuzz" in runs(step) and "install" not in runs(step)]
+        self.assertCountEqual(
+            fuzzing, [f"python3 scripts/fuzz.py {target['name']}" for target in manifest["bin"]]
+        )
+        self.assertFalse([step for step in steps if "upload-artifact" in uses(step)])
 
 
 if __name__ == "__main__":

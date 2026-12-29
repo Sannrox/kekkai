@@ -2,7 +2,7 @@
 //! The child may only create `AF_UNIX` sockets; cooperating clients use the
 //! injected `*_PROXY` variables. Denied CONNECT targets are recorded.
 
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -13,6 +13,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use crate::{AllowHost, SandboxViolation, ViolationKind};
+
+mod request;
+use request::{Request, read_request};
 
 pub(super) struct EgressProxy {
     pub(super) path: PathBuf,
@@ -78,31 +81,6 @@ impl Drop for EgressProxy {
     }
 }
 
-pub(super) fn host_allowed(allow: &[AllowHost], host: &str, port: u16) -> bool {
-    allow.iter().any(|entry| {
-        entry.host.eq_ignore_ascii_case(host) && entry.port.is_none_or(|want| want == port)
-    })
-}
-
-/// Parse `host:port` or `[v6]:port` from a CONNECT target.
-pub(super) fn parse_target(target: &str) -> Option<(String, u16)> {
-    let target = target.trim();
-    if let Some(rest) = target.strip_prefix('[') {
-        let (host, tail) = rest.split_once(']')?;
-        let port = tail.strip_prefix(':')?.parse().ok()?;
-        if host.is_empty() || port == 0 {
-            return None;
-        }
-        return Some((host.to_string(), port));
-    }
-    let (host, port) = target.rsplit_once(':')?;
-    let port: u16 = port.parse().ok()?;
-    if host.is_empty() || port == 0 || host.contains(':') {
-        return None;
-    }
-    Some((host.to_string(), port))
-}
-
 fn accept_loop(
     listener: UnixListener,
     allow: Arc<Vec<AllowHost>>,
@@ -132,16 +110,19 @@ fn handle_client(
 ) {
     let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = client.set_write_timeout(Some(Duration::from_secs(10)));
-    let Some(target) = read_connect_target(&mut client) else {
-        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
-        return;
+    let (host, port) = match read_request(&mut client, allow) {
+        Request::Allowed { host, port } => (host, port),
+        Request::Denied { host, port } => {
+            record_denial(denials, &host, port);
+            let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+            return;
+        }
+        Request::Malformed => {
+            let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+            return;
+        }
     };
-    if !host_allowed(allow, &target.0, target.1) {
-        record_denial(denials, &target.0, target.1);
-        let _ = client.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
-        return;
-    }
-    let upstream = match connect_upstream(&target.0, target.1) {
+    let upstream = match connect_upstream(&host, port) {
         Ok(stream) => stream,
         Err(_) => {
             let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
@@ -170,31 +151,6 @@ fn connect_upstream(host: &str, port: u16) -> io::Result<TcpStream> {
         }
     }
     Err(last.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no addresses")))
-}
-
-fn read_connect_target(client: &mut UnixStream) -> Option<(String, u16)> {
-    let mut buf = Vec::new();
-    let mut tmp = [0_u8; 512];
-    loop {
-        let n = client.read(&mut tmp).ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if buf.len() > 8192 {
-            return None;
-        }
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") {
-            break;
-        }
-    }
-    let text = std::str::from_utf8(&buf).ok()?;
-    let line = text.lines().next()?;
-    let mut parts = line.split_whitespace();
-    if parts.next()?.eq_ignore_ascii_case("CONNECT") {
-        return parse_target(parts.next()?);
-    }
-    None
 }
 
 fn record_denial(denials: &Mutex<Vec<SandboxViolation>>, host: &str, port: u16) {
@@ -231,6 +187,7 @@ fn splice(mut a: UnixStream, mut b: TcpStream) {
 
 #[cfg(test)]
 mod tests {
+    use super::request::{host_allowed, parse_target};
     use super::*;
     use std::path::PathBuf;
 
